@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rpkiagent</title>
+<style>
+:root {
+  color-scheme: light;
+  --plane: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --base: #c2c2c2; --edge: rgba(11,11,11,.10); --hover: rgba(11,11,11,.045);
+  --accent: #1757ac; --accent-ink: #ffffff; --link: #1757ac; --series: #257de0;
+  --sev-alta: #dc3c3d; --sev-media: #f18a59; --sev-baja: #fbb315; --sev-info: #8f8f8f;
+  --note-bg: #eef4fc; --note-edge: #b6d5f8; --err-bg: #fdeeee; --err-edge: #eba3a3;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --base: #474747; --edge: rgba(255,255,255,.10); --hover: rgba(255,255,255,.06);
+    --accent: #1b64be; --link: #6aabf1; --series: #338ced; --sev-info: #9c9c9c;
+    --note-bg: #14202f; --note-edge: #24415f; --err-bg: #2d1515; --err-edge: #6b2a2a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+  --grid: #303030; --base: #474747; --edge: rgba(255,255,255,.10); --hover: rgba(255,255,255,.06);
+  --accent: #1b64be; --link: #6aabf1; --series: #338ced; --sev-info: #9c9c9c;
+  --note-bg: #14202f; --note-edge: #24415f; --err-bg: #2d1515; --err-edge: #6b2a2a;
+}
+* { box-sizing: border-box; }
+html { background: var(--plane); }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--plane); }
+h1, h2, h3, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--link); }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
+.mono { font-family: var(--mono); font-size: 13px; }
+.muted { color: var(--ink2); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+
+.top { display: flex; align-items: baseline; gap: 16px; max-width: 1200px; margin: 0 auto; padding: 18px 20px 6px; }
+.top .brand { font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+.top .sub { color: var(--ink2); flex: 1; }
+main { max-width: 1200px; margin: 0 auto; padding: 8px 20px 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+main > *, #results > * { min-width: 0; }
+footer { max-width: 1200px; margin: 0 auto; padding: 0 20px 28px; color: var(--ink2); font-size: 12px; }
+.card { background: var(--surface); border: 1px solid var(--edge); border-radius: 8px; }
+.pad { padding: 16px 18px; }
+
+button { cursor: pointer; border: 1px solid var(--edge); background: var(--surface); border-radius: 6px; padding: 6px 12px; }
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.12); }
+button.linky { border: 0; background: none; color: var(--link); padding: 0; text-decoration: underline; }
+input[type=text], input[type=number], select { background: var(--surface); border: 1px solid var(--base); border-radius: 6px; padding: 6px 9px; min-width: 0; }
+input[type=number] { width: 84px; }
+
+/* panel de ejecución */
+#runPanel > summary { list-style: none; cursor: pointer; padding: 13px 18px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-weight: 600; }
+#runPanel > summary::-webkit-details-marker { display: none; }
+#runPanel > summary::before { content: "▸"; color: var(--ink2); width: 12px; }
+#runPanel[open] > summary::before { content: "▾"; }
+#runPanel > summary .muted { font-weight: 400; }
+.form { display: grid; gap: 14px; padding: 4px 18px 18px; }
+.field label, .field .lab { display: block; font-weight: 600; margin-bottom: 4px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row input[type=text] { flex: 1 1 320px; }
+.hint { color: var(--ink2); font-size: 12.5px; margin-top: 4px; }
+.cols { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-end; }
+.sep { border-top: 1px solid var(--grid); padding-top: 14px; }
+
+/* estado */
+.status { padding: 12px 16px; border-radius: 8px; border: 1px solid var(--note-edge); background: var(--note-bg); }
+.status.err { border-color: var(--err-edge); background: var(--err-bg); }
+.meter { height: 6px; border-radius: 3px; background: var(--grid); margin-top: 9px; overflow: hidden; }
+.meter > i { display: block; height: 100%; background: var(--series); border-radius: 3px; width: 0; transition: width .3s; }
+.meter.indet > i { width: 35%; animation: slide 1.3s ease-in-out infinite alternate; }
+@keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
+@media (prefers-reduced-motion: reduce) { .meter.indet > i { animation: none; margin-left: 0; width: 100%; opacity: .5; } .meter > i { transition: none; } }
+
+/* indicadores */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.kpi { padding: 14px 16px; }
+.kpi .k { color: var(--ink2); }
+.kpi .v { font-size: 28px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.kpi .n { color: var(--ink2); font-size: 12.5px; }
+.notice { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--note-edge); background: var(--note-bg); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.notice + .notice { margin-top: 8px; }
+.notice.err { border-color: var(--err-edge); background: var(--err-bg); }
+
+/* gráficos */
+.charts { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 12px; }
+@media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
+figure { margin: 0; padding: 14px 16px 12px; }
+figcaption { font-weight: 600; margin-bottom: 10px; }
+.barrow { display: grid; grid-template-columns: 86px minmax(60px, 1fr) auto; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid transparent; background: none; padding: 6px 8px; border-radius: 6px; }
+.barrow:hover { background: var(--hover); }
+.barrow[aria-pressed="true"] { border-color: var(--base); }
+.barrow .track { height: 12px; border-left: 1px solid var(--base); }
+.barrow .fill { display: block; height: 100%; border-radius: 0 4px 4px 0; }
+.barrow .val { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.barrow .val small { color: var(--ink2); margin-left: 4px; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
+.alta { background: var(--sev-alta); } .media { background: var(--sev-media); } .baja { background: var(--sev-baja); } .info { background: var(--sev-info); }
+.pill { display: inline-flex; align-items: center; white-space: nowrap; }
+details.data summary { cursor: pointer; color: var(--link); font-size: 12.5px; margin-top: 6px; }
+details.data table { margin-top: 6px; }
+svg text { fill: var(--ink2); font-size: 11px; }
+svg text.strong { fill: var(--ink); font-weight: 600; }
+
+details.howto > summary { cursor: pointer; padding: 11px 16px; font-weight: 600; }
+details.howto ul { margin: 0; padding: 0 18px 14px 36px; display: grid; gap: 5px; }
+
+/* pestañas, filtros y tablas */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--grid); }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 14px; font-weight: 600; color: var(--ink2); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.filters { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; padding: 12px 0; }
+.filters fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 10px; align-items: center; }
+.filters legend { float: left; padding: 0; margin-right: 8px; color: var(--ink2); }
+.chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--base); border-radius: 999px; padding: 2px 6px 2px 11px; }
+.chip button { border: 0; padding: 0 5px; background: none; font-size: 16px; line-height: 1; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+th { color: var(--ink2); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+th.num { text-align: right; }
+th button { border: 0; background: none; padding: 0; font-weight: 600; color: inherit; display: inline-flex; gap: 5px; align-items: center; }
+th[aria-sort="ascending"] button::after { content: "▲"; font-size: 9px; }
+th[aria-sort="descending"] button::after { content: "▼"; font-size: 9px; }
+tbody tr[data-id], tbody tr[data-as] { cursor: pointer; }
+tbody tr:hover { background: var(--hover); }
+.pager { display: flex; gap: 10px; align-items: center; padding: 12px 0 0; }
+.pager .sp { flex: 1; }
+.empty { padding: 28px 12px; color: var(--ink2); text-align: center; }
+
+/* panel de detalle */
+#drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--surface); border-left: 1px solid var(--base);
+  box-shadow: -10px 0 30px rgba(0,0,0,.14); overflow-y: auto; padding: 18px 20px 28px; z-index: 5; }
+#drawer h2 { font-size: 20px; margin: 6px 0 2px; word-break: break-all; }
+#drawer h3 { font-size: 14px; margin: 18px 0 6px; }
+#drawer dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; margin: 8px 0 0; }
+#drawer dt { color: var(--ink2); } #drawer dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+#drawer .close { float: right; }
+#drawer .lead { margin-top: 10px; }
+#drawer p + p { margin-top: 8px; }
+
+dialog { border: 1px solid var(--base); border-radius: 10px; padding: 0; width: min(640px, 94vw); background: var(--surface); color: var(--ink); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog .hd, dialog .ft { padding: 12px 16px; display: flex; gap: 8px; align-items: center; }
+dialog .hd { border-bottom: 1px solid var(--grid); flex-wrap: wrap; }
+dialog .hd input { flex: 1 1 260px; }
+dialog ul { list-style: none; margin: 0; padding: 4px 8px; height: 46vh; overflow-y: auto; }
+dialog li button { width: 100%; text-align: left; border: 0; background: none; display: flex; gap: 10px; padding: 6px 8px; border-radius: 4px; }
+dialog li .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog .ft { border-top: 1px solid var(--grid); justify-content: space-between; }
+
+#tip { position: fixed; z-index: 20; pointer-events: none; background: var(--ink); color: var(--surface); padding: 5px 9px; border-radius: 5px; font-size: 12.5px; max-width: 280px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">rpkiagent</div>
+  <div class="sub">Auditoría de ROA de RPKI: regla R1, maxLength explotable</div>
+  <button id="theme" type="button" aria-label="Cambiar entre tema claro y oscuro">Tema</button>
+</header>
+
+<main>
+  <details id="runPanel" class="card" open>
+    <summary><span>Ejecutar una auditoría</span><span id="runSummary" class="muted"></span></summary>
+    <div class="form">
+      <div class="field">
+        <label for="vrps">Archivo de VRPs (JSON de rpki-client o Routinator)</label>
+        <div class="row"><input id="vrps" type="text" spellcheck="false" placeholder="/ruta/a/vrps.json"><button type="button" data-pick="vrps">Examinar</button></div>
+      </div>
+      <div class="field">
+        <label for="ann">Anuncios BGP observados</label>
+        <div class="row">
+          <input id="ann" type="text" spellcheck="false" placeholder="/ruta/a/anuncios.csv">
+          <button type="button" data-pick="ann">Examinar</button>
+          <select id="fmt" aria-label="Formato de los anuncios">
+            <option value="csv">CSV: prefix,origin_asn</option>
+            <option value="bgpdump">Salida de bgpdump -m</option>
+          </select>
+        </div>
+      </div>
+      <div class="cols">
+        <div class="field"><label for="cap4">Tope IPv4 (/n)</label><input id="cap4" type="number" min="8" max="32" value="24"></div>
+        <div class="field"><label for="cap6">Tope IPv6 (/n)</label><input id="cap6" type="number" min="16" max="128" value="48"></div>
+        <div class="field" style="flex:1 1 280px"><p class="hint" style="margin:0">Solo se cuentan subprefijos hasta esta longitud, porque los más específicos suelen filtrarse.</p></div>
+      </div>
+      <label class="row" style="gap:8px"><input id="save" type="checkbox" checked> Guardar los resultados junto a los anuncios (alertas_AAAAMMDD_HHMM.jsonl)</label>
+      <div class="row">
+        <button id="runBtn" class="primary" type="button">Ejecutar auditoría</button>
+        <button id="sampleBtn" type="button">Cargar datos de ejemplo</button>
+        <span class="hint" style="margin:0">Con millones de VRP y anuncios puede tardar varios minutos.</span>
+      </div>
+      <div class="field sep">
+        <label for="openPath">¿Ya tienes un resultado? Abre un alertas.jsonl</label>
+        <div class="row"><input id="openPath" type="text" spellcheck="false" placeholder="/ruta/a/alertas.jsonl"><button type="button" data-pick="openPath">Examinar</button><button id="openBtn" type="button">Abrir resultados</button></div>
+        <p class="hint">Si junto al archivo está el .meta.json, también se muestran los indicadores de cobertura.</p>
+      </div>
+    </div>
+  </details>
+
+  <div id="statusBox" hidden></div>
+
+  <section id="results" hidden aria-label="Resultados" style="display:grid;gap:14px;grid-template-columns:minmax(0,1fr)">
+    <div class="kpis" id="kpis"></div>
+    <div id="notices"></div>
+    <div class="charts">
+      <figure class="card"><figcaption>Alertas por severidad</figcaption><div id="sevChart"></div>
+        <p class="hint">Haz clic en una fila para ver solo esa severidad. Alta: 256 bloques atacables o más. Media: 16 o más. Baja: al menos 1. Info: ninguno.</p></figure>
+      <figure class="card"><figcaption>Cuántos bits amplía el maxLength al prefijo</figcaption><div id="deltaChart"></div>
+        <details class="data"><summary>Ver como tabla</summary><div id="deltaTable"></div></details></figure>
+    </div>
+    <details class="card howto"><summary>Cómo leer estas alertas</summary>
+      <ul>
+        <li>Una alerta es una exposición estimada, no un ataque confirmado: depende de los filtros de los vecinos y de qué tan completa sea tu vista de BGP.</li>
+        <li>Bloques atacables: los bloques de la longitud máxima efectiva que el titular no anuncia con esa longitud. Un anuncio menos específico no los protege, porque gana el prefijo más largo.</li>
+        <li>Los umbrales de severidad son heurísticos y no están calibrados.</li>
+        <li>Si el prefijo exacto de la ROA no aparece anunciado, puede ser espacio sin usar o una vista incompleta. Trata esas alertas como no verificadas.</li>
+        <li>Las ROA sugeridas son borradores para revisar. Esta herramienta nunca publica ROA.</li>
+      </ul></details>
+
+    <div>
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tabAlerts" aria-selected="true" aria-controls="paneAlerts" type="button">Alertas</button>
+        <button role="tab" id="tabAs" aria-selected="false" aria-controls="paneAs" type="button">Por AS</button>
+      </div>
+
+      <div id="paneAlerts" role="tabpanel" aria-labelledby="tabAlerts">
+        <div class="filters">
+          <fieldset><legend>Severidad</legend>
+            <label><input type="checkbox" data-sev="alta" checked> Alta</label>
+            <label><input type="checkbox" data-sev="media" checked> Media</label>
+            <label><input type="checkbox" data-sev="baja" checked> Baja</label>
+            <label><input type="checkbox" data-sev="info" checked> Info</label>
+          </fieldset>
+          <label>Familia <select id="fFam"><option value="">Todas</option><option>IPv4</option><option>IPv6</option></select></label>
+          <label>Prefijo exacto <select id="fExact"><option value="">Todos</option><option value="si">Anunciado</option><option value="no">No anunciado</option></select></label>
+          <input id="fQ" type="text" placeholder="Buscar prefijo o AS" aria-label="Buscar prefijo o AS" spellcheck="false">
+          <span id="asChip" class="chip" hidden></span>
+        </div>
+        <div class="card"><div class="tablewrap"><table>
+          <caption class="sr">Alertas de la regla R1</caption>
+          <thead><tr id="alertHead">
+            <th aria-sort="descending" data-sort="severidad"><button type="button">Severidad</button></th>
+            <th data-sort="prefijo"><button type="button">Prefijo</button></th>
+            <th class="num" data-sort="ampliacion"><button type="button">maxLength</button></th>
+            <th data-sort="asn"><button type="button">AS</button></th>
+            <th class="num" data-sort="bloques"><button type="button">Bloques atacables</button></th>
+            <th class="num" data-sort="expuestos"><button type="button">No anunciados</button></th>
+            <th>Prefijo exacto</th>
+          </tr></thead>
+          <tbody id="alertBody"></tbody>
+        </table></div></div>
+        <div class="pager">
+          <button id="prev" type="button">Anterior</button><button id="next" type="button">Siguiente</button>
+          <span id="pageInfo" class="muted"></span><span class="sp"></span>
+          <label>Filas <select id="fSize"><option>25</option><option selected>50</option><option>100</option><option>200</option></select></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button id="expCsv" type="button">Exportar tabla (CSV)</button>
+          <button id="expRoas" type="button">Exportar ROA sugeridas (CSV)</button>
+          <button id="expJsonl" type="button">Descargar todo (JSONL)</button>
+          <span class="hint" style="margin:0">Las dos primeras respetan los filtros actuales.</span>
+        </div>
+      </div>
+
+      <div id="paneAs" role="tabpanel" aria-labelledby="tabAs" hidden>
+        <div class="filters"><input id="asQ" type="text" placeholder="Buscar AS" aria-label="Buscar AS" spellcheck="false"><span class="hint" style="margin:0">Haz clic en un AS para ver sus alertas.</span></div>
+        <div class="card"><div class="tablewrap"><table>
+          <caption class="sr">Alertas agrupadas por AS titular</caption>
+          <thead><tr id="asHead">
+            <th data-sort="asn"><button type="button">AS</button></th>
+            <th class="num" data-sort="alertas" aria-sort="descending"><button type="button">Alertas</button></th>
+            <th class="num" data-sort="alta"><button type="button">Alta</button></th>
+            <th class="num" data-sort="media"><button type="button">Media</button></th>
+            <th class="num" data-sort="baja"><button type="button">Baja</button></th>
+            <th class="num" data-sort="info"><button type="button">Info</button></th>
+            <th class="num" data-sort="exacto_si"><button type="button">Con prefijo exacto</button></th>
+            <th class="num" data-sort="ipv6"><button type="button">IPv6</button></th>
+            <th class="num" data-sort="roas_sugeridas"><button type="button">ROA sugeridas</button></th>
+          </tr></thead>
+          <tbody id="asBody"></tbody>
+        </table></div></div>
+        <div class="pager"><button id="asPrev" type="button">Anterior</button><button id="asNext" type="button">Siguiente</button><span id="asInfo" class="muted"></span></div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>rpkiagent __VERSION__ · Los datos se procesan en este computador y no se envían a ningún servidor.</footer>
+
+<aside id="drawer" role="dialog" aria-label="Detalle de la alerta" hidden></aside>
+
+<dialog id="picker">
+  <div class="hd"><strong>Elegir archivo</strong><input id="pkPath" type="text" spellcheck="false" aria-label="Carpeta actual"><button id="pkGo" type="button">Ir</button><button id="pkUp" type="button">Subir</button></div>
+  <div class="hd" style="border:0;padding-top:8px"><input id="pkFilter" type="text" placeholder="Filtrar por nombre" aria-label="Filtrar por nombre"></div>
+  <ul id="pkList"></ul>
+  <div class="ft"><span id="pkNote" class="muted"></span><button id="pkCancel" type="button">Cancelar</button></div>
+</dialog>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+const TOKEN = '__TOKEN__';
+const nf = new Intl.NumberFormat('es-CO');
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct = (x, d = 1) => (x * 100).toFixed(d).replace('.', ',') + ' %';
+const SEV = {alta: 'Alta', media: 'Media', baja: 'Baja', info: 'Info'};
+const SEV_DESC = {alta: '256 bloques atacables o más', media: 'de 16 a 255 bloques atacables', baja: 'de 1 a 15 bloques atacables', info: 'ningún bloque libre para un atacante'};
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {...opts, headers: {'X-Token': TOKEN, 'Content-Type': 'application/json'}});
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.error) || ('Error ' + res.status));
+  return data;
+}
+const qs = o => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+const pill = s => `<span class="pill"><i class="dot ${esc(s)}"></i>${esc(SEV[s] || s)}</span>`;
+const bitsOf = v => Number(String(v.prefix).split('/')[1]);
+
+const S = {sev: new Set(['alta', 'media', 'baja', 'info']), fam: '', exact: '', q: '', asn: '', orden: 'severidad', dir: 'desc', pagina: 1, tam: 50,
+           asOrden: 'alertas', asDir: 'desc', asPagina: 1, asQ: ''};
+let SUM = null, gen = -1, reqAlerts = 0, reqAs = 0;
+
+/* ---------- tema y tooltip ---------- */
+$('#theme').onclick = () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+};
+const tip = $('#tip');
+document.addEventListener('mouseover', e => {
+  const t = e.target.closest && e.target.closest('[data-tip]');
+  if (!t) { tip.hidden = true; return; }
+  tip.textContent = t.dataset.tip; tip.hidden = false;
+});
+document.addEventListener('mousemove', e => {
+  if (tip.hidden) return;
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (e.clientY + 16) + 'px';
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#drawer').hidden) closeDrawer();
+});
+
+/* ---------- selector de archivos ---------- */
+const picker = $('#picker');
+let pickTarget = null, pkEntries = [], pkLast = '';
+function fmtSize(n) { if (n == null) return ''; const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
+async function pkLoad(path) {
+  try {
+    const d = await api('/api/ls?' + qs({path}));
+    pkLast = d.path; $('#pkPath').value = d.path; $('#pkUp').disabled = !d.parent; $('#pkUp').dataset.parent = d.parent || '';
+    pkEntries = d.entries; $('#pkNote').textContent = d.truncated ? 'La carpeta es muy grande: se muestran solo los primeros elementos. Usa el filtro.' : '';
+    pkRender();
+  } catch (err) { $('#pkNote').textContent = err.message; }
+}
+function pkRender() {
+  const f = $('#pkFilter').value.trim().toLowerCase();
+  const rows = pkEntries.filter(e => !f || e.name.toLowerCase().includes(f));
+  $('#pkList').innerHTML = rows.length ? rows.map((e, i) =>
+    `<li><button type="button" data-n="${esc(e.name)}" data-d="${e.dir ? 1 : 0}"><span aria-hidden="true">${e.dir ? '📁' : '📄'}</span><span class="nm">${esc(e.name)}</span><span class="muted">${e.dir ? '' : esc(fmtSize(e.size))}</span></button></li>`).join('')
+    : '<li class="empty">Sin elementos</li>';
+}
+$$('[data-pick]').forEach(b => b.onclick = () => {
+  pickTarget = $('#' + b.dataset.pick);
+  const cur = pickTarget.value.trim();
+  $('#pkFilter').value = '';
+  picker.showModal();
+  pkLoad(cur ? cur.replace(/[^\/\\]*$/, '') || cur : pkLast);
+});
+$('#pkList').onclick = e => {
+  const b = e.target.closest('button[data-n]'); if (!b) return;
+  const full = pkLast.replace(/\/$/, '') + '/' + b.dataset.n;
+  if (b.dataset.d === '1') { $('#pkFilter').value = ''; pkLoad(full); }
+  else { pickTarget.value = full; picker.close(); }
+};
+$('#pkGo').onclick = () => pkLoad($('#pkPath').value);
+$('#pkPath').onkeydown = e => { if (e.key === 'Enter') pkLoad($('#pkPath').value); };
+$('#pkUp').onclick = () => pkLoad($('#pkUp').dataset.parent);
+$('#pkFilter').oninput = pkRender;
+$('#pkCancel').onclick = () => picker.close();
+
+/* ---------- ejecución y estado ---------- */
+const statusBox = $('#statusBox');
+function setBusy(b) { ['runBtn', 'openBtn', 'sampleBtn'].forEach(id => $('#' + id).disabled = b); }
+function showError(msg) { statusBox.hidden = false; statusBox.innerHTML = `<div class="status err" role="alert"><strong>No se pudo completar.</strong> ${esc(msg)}</div>`; }
+function renderProgress(st) {
+  const det = st.total ? Math.min(100, Math.round(100 * (st.done || 0) / st.total)) : null;
+  const extra = st.total ? ` (${nf.format(st.done || 0)} de ${nf.format(st.total)})` : '';
+  statusBox.hidden = false;
+  statusBox.innerHTML = `<div class="status" role="status" aria-live="polite"><strong>${esc(st.stage)}</strong>${esc(extra)} <span class="muted">· ${st.elapsed ?? 0} s</span>
+    <div class="meter ${det == null ? 'indet' : ''}"><i style="${det == null ? '' : 'width:' + det + '%'}"></i></div></div>`;
+}
+async function poll() {
+  let st;
+  try { st = await api('/api/status'); } catch (e) { showError(e.message); setBusy(false); return; }
+  if (st.state === 'running') { setBusy(true); renderProgress(st); setTimeout(poll, 600); return; }
+  setBusy(false);
+  if (st.state === 'error') { showError(st.error); }
+  else { statusBox.hidden = true; }
+  if (st.has_results && (st.state === 'done' || gen !== st.generation)) await showResults(st);
+}
+async function startJob(path, body) {
+  try { await api(path, {method: 'POST', body: JSON.stringify(body)}); } catch (e) { showError(e.message); return; }
+  statusBox.hidden = true; setBusy(true); poll();
+}
+$('#runBtn').onclick = () => startJob('/api/run', {vrps: $('#vrps').value, announcements: $('#ann').value, format: $('#fmt').value,
+  cap_v4: $('#cap4').value, cap_v6: $('#cap6').value, save: $('#save').checked});
+$('#openBtn').onclick = () => startJob('/api/open', {path: $('#openPath').value});
+$('#sampleBtn').onclick = async () => {
+  try {
+    const s = await api('/api/sample');
+    if (!s.vrps) { showError('No se encontraron los datos de ejemplo (carpeta data/).'); return; }
+    $('#vrps').value = s.vrps; $('#ann').value = s.announcements; $('#fmt').value = 'csv'; $('#save').checked = false;
+  } catch (e) { showError(e.message); }
+};
+
+/* ---------- resultados ---------- */
+async function showResults(st) {
+  const sum = await api('/api/summary');
+  SUM = sum; gen = st.generation;
+  Object.assign(S, {pagina: 1, asPagina: 1, asn: '', q: '', fam: '', exact: '', sev: new Set(['alta', 'media', 'baja', 'info'])});
+  $('#fQ').value = ''; $('#fFam').value = ''; $('#fExact').value = ''; $$('[data-sev]').forEach(c => c.checked = true);
+  $('#results').hidden = false;
+  $('#runSummary').textContent = `Último resultado: ${nf.format(sum.total)} alertas`;
+  $('#runPanel').open = false;
+  renderKpis(); renderNotices(st); renderSev(); renderDelta(); syncChip(); loadAlerts(); loadAs();
+}
+function renderKpis() {
+  const m = SUM.meta, cov = m && m.coverage, tiles = [];
+  if (cov) {
+    tiles.push(['VRP auditadas', nf.format(cov.vrps_consideradas), `${nf.format(cov.vrps_as0_omitidas)} con AS 0 omitidas`]);
+    tiles.push(['Con maxLength alcanzable', nf.format(cov.vrps_con_maxlength_alcanzable), `${pct(cov.vrps_con_maxlength_alcanzable / cov.vrps_consideradas)} de las auditadas`]);
+    tiles.push(['Alertas', nf.format(SUM.total), `${pct(SUM.total / cov.vrps_consideradas)} de las auditadas · ${pct(SUM.total / Math.max(1, cov.vrps_con_maxlength_alcanzable))} de las alcanzables`]);
+    tiles.push(['Vista de BGP', pct(cov.fraccion_prefijo_exacto_anunciado), 'de las VRP tienen su prefijo exacto anunciado por su AS']);
+  } else {
+    tiles.push(['Alertas', nf.format(SUM.total), 'Sin metadatos: no hay indicadores de cobertura']);
+  }
+  $('#kpis').innerHTML = tiles.map(([k, v, n]) => `<div class="card kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(n)}</div></div>`).join('');
+}
+function renderNotices(st) {
+  const out = [], ex = SUM.exacto, cov = SUM.meta && SUM.meta.coverage;
+  if (st.warning) out.push(`<div class="notice">${esc(st.warning)}</div>`);
+  if (st.saved_to) out.push(`<div class="notice">Resultados guardados en <span class="mono">${esc(st.saved_to)}</span></div>`);
+  if (cov && cov.fraccion_prefijo_exacto_anunciado < 0.5) out.push('<div class="notice err"><span>La vista de BGP parece incompleta: menos de la mitad de las VRP tienen su prefijo anunciado. La exposición está sobreestimada. Prueba con más colectores.</span></div>');
+  if (ex.no > 0 && ex.no / SUM.total > 0.2) out.push(`<div class="notice"><span>${pct(ex.no / SUM.total)} de las alertas (${nf.format(ex.no)}) son de VRP cuyo prefijo exacto no aparece anunciado. Trátalas como no verificadas.</span><button type="button" id="seeUnver">Ver solo esas</button></div>`);
+  $('#notices').innerHTML = out.join('');
+  const b = $('#seeUnver'); if (b) b.onclick = () => { S.exact = 'no'; $('#fExact').value = 'no'; S.pagina = 1; switchTab('alerts'); loadAlerts(); $('#paneAlerts').scrollIntoView({behavior: 'smooth'}); };
+}
+function renderSev() {
+  const max = Math.max(1, ...Object.values(SUM.severidad));
+  $('#sevChart').innerHTML = Object.keys(SEV).map(k => {
+    const n = SUM.severidad[k], on = S.sev.size === 1 && S.sev.has(k);
+    return `<button type="button" class="barrow" data-s="${k}" aria-pressed="${on}" data-tip="${esc(SEV[k])}: ${esc(SEV_DESC[k])}">
+      <span><i class="dot ${k}"></i>${SEV[k]}</span>
+      <span class="track"><span class="fill ${k}" style="width:${n ? Math.max(0.8, 100 * n / max).toFixed(1) : 0}%"></span></span>
+      <span class="val">${nf.format(n)}<small>${pct(n / Math.max(1, SUM.total))}</small></span></button>`;
+  }).join('');
+}
+$('#sevChart').onclick = e => {
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  const k = b.dataset.s, only = S.sev.size === 1 && S.sev.has(k);
+  S.sev = only ? new Set(Object.keys(SEV)) : new Set([k]);
+  $$('[data-sev]').forEach(c => c.checked = S.sev.has(c.dataset.sev));
+  S.pagina = 1; renderSev(); loadAlerts();
+};
+function niceCeil(v) { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; }
+function renderDelta() {
+  const bins = [['1', -1e9, 1], ['2', 2, 2], ['3', 3, 3], ['4', 4, 4], ['5–7', 5, 7], ['8', 8, 8], ['9–15', 9, 15], ['16', 16, 16], ['17 o más', 17, 1e9]];
+  const counts = bins.map(b => SUM.diferencia.reduce((s, [d, n]) => s + (d >= b[1] && d <= b[2] ? n : 0), 0));
+  const max = Math.max(1, ...counts), top = niceCeil(max);
+  const W = 560, H = 214, L = 54, R = 8, T = 16, B = 40, pw = W - L - R, ph = H - T - B, step = pw / bins.length, bw = Math.min(42, step * .64);
+  const y = v => T + ph - v / top * ph;
+  let g = '';
+  [0, top / 2, top].forEach(t => { g += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--${t === 0 ? 'base' : 'grid'})"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${nf.format(t)}</text>`; });
+  const imax = counts.indexOf(max);
+  bins.forEach((b, i) => {
+    const x = L + step * i + (step - bw) / 2, h = counts[i] / top * ph, r = Math.min(4, h), yy = T + ph - h;
+    const tp = `${esc(b[0])} bits: ${nf.format(counts[i])} alertas (${pct(counts[i] / Math.max(1, SUM.total))})`;
+    if (h > 0) g += `<path d="M${x},${yy + h} L${x},${yy + r} Q${x},${yy} ${x + r},${yy} L${x + bw - r},${yy} Q${x + bw},${yy} ${x + bw},${yy + r} L${x + bw},${yy + h} Z" fill="var(--series)" data-tip="${tp}"/>`;
+    g += `<text x="${x + bw / 2}" y="${H - B + 16}" text-anchor="middle">${esc(b[0])}</text>`;
+    if (i === imax && h > 0) g += `<text class="strong" x="${x + bw / 2}" y="${yy - 5}" text-anchor="middle">${nf.format(counts[i])}</text>`;
+  });
+  g += `<text x="${L + pw / 2}" y="${H - 6}" text-anchor="middle">bits de diferencia entre maxLength y la longitud del prefijo</text>`;
+  $('#deltaChart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Histograma del número de alertas según los bits que el maxLength supera a la longitud del prefijo">${g}</svg>`;
+  $('#deltaTable').innerHTML = `<table><thead><tr><th>Bits</th><th class="num">Alertas</th><th class="num">%</th></tr></thead><tbody>${bins.map((b, i) =>
+    `<tr><td>${esc(b[0])}</td><td class="num">${nf.format(counts[i])}</td><td class="num">${pct(counts[i] / Math.max(1, SUM.total))}</td></tr>`).join('')}</tbody></table>`;
+}
+
+/* ---------- tabla de alertas ---------- */
+function filterParams() {
+  const p = {};
+  if (S.sev.size < 4) p.severidad = [...S.sev].join(',');
+  if (S.fam) p.familia = S.fam; if (S.exact) p.exacto = S.exact; if (S.q) p.q = S.q; if (S.asn) p.asn = S.asn;
+  return p;
+}
+async function loadAlerts() {
+  const id = ++reqAlerts;
+  if (S.sev.size === 0) { drawAlerts({items: [], total: 0, page: 1, pages: 1}); return; }
+  try {
+    const d = await api('/api/alerts?' + qs({...filterParams(), orden: S.orden, dir: S.dir, pagina: S.pagina, tam: S.tam}));
+    if (id === reqAlerts) drawAlerts(d);
+  } catch (e) { $('#alertBody').innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`; }
+}
+function drawAlerts(d) {
+  S.pagina = d.page;
+  $('#alertBody').innerHTML = d.items.length ? d.items.map(a => {
+    const v = a.vrp, delta = v.maxLength - bitsOf(v), ex = a.exact_prefix_announced;
+    return `<tr tabindex="0" data-id="${esc(a.alert_id)}"><td>${pill(a.severity)}</td><td class="mono">${esc(v.prefix)}</td>
+      <td class="num">${v.maxLength} <span class="muted">(+${delta})</span></td><td class="mono">AS${v.asn}</td>
+      <td class="num">${nf.format(a.attackable_blocks ?? 0)}</td><td class="num">${nf.format(a.exposed_subprefixes ?? 0)}</td>
+      <td>${ex === true ? 'Anunciado' : ex === false ? 'No anunciado' : '<span class="muted">Sin dato</span>'}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty">Ninguna alerta coincide con los filtros.</td></tr>';
+  $('#pageInfo').textContent = `Página ${d.page} de ${d.pages} · ${nf.format(d.total)} alertas`;
+  $('#prev').disabled = d.page <= 1; $('#next').disabled = d.page >= d.pages;
+  $$('#alertHead th[data-sort]').forEach(th => th.setAttribute('aria-sort', th.dataset.sort === S.orden ? (S.dir === 'asc' ? 'ascending' : 'descending') : 'none'));
+}
+const refilter = () => { S.pagina = 1; loadAlerts(); };
+$$('[data-sev]').forEach(c => c.onchange = () => { c.checked ? S.sev.add(c.dataset.sev) : S.sev.delete(c.dataset.sev); renderSev(); refilter(); });
+$('#fFam').onchange = e => { S.fam = e.target.value; refilter(); };
+$('#fExact').onchange = e => { S.exact = e.target.value; refilter(); };
+$('#fSize').onchange = e => { S.tam = +e.target.value; refilter(); };
+let qTimer; $('#fQ').oninput = e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.q = e.target.value.trim(); refilter(); }, 250); };
+$('#prev').onclick = () => { S.pagina--; loadAlerts(); };
+$('#next').onclick = () => { S.pagina++; loadAlerts(); };
+$('#alertHead').onclick = e => {
+  const th = e.target.closest('th[data-sort]'); if (!th) return;
+  const k = th.dataset.sort;
+  if (S.orden === k) S.dir = S.dir === 'desc' ? 'asc' : 'desc'; else { S.orden = k; S.dir = (k === 'asn' || k === 'prefijo') ? 'asc' : 'desc'; }
+  refilter();
+};
+function syncChip() {
+  const c = $('#asChip');
+  c.hidden = !S.asn;
+  c.innerHTML = S.asn ? `<span>AS${esc(S.asn)}</span><button type="button" aria-label="Quitar el filtro de AS">×</button>` : '';
+  const b = $('button', c); if (b) b.onclick = () => { S.asn = ''; syncChip(); refilter(); };
+}
+function download(tipo) { location.href = '/api/download?' + qs({tipo, t: TOKEN, ...(tipo === 'jsonl' ? {} : {...filterParams(), orden: S.orden, dir: S.dir})}); }
+$('#expCsv').onclick = () => download('csv'); $('#expRoas').onclick = () => download('roas'); $('#expJsonl').onclick = () => download('jsonl');
+$('#alertBody').onclick = e => { const tr = e.target.closest('tr[data-id]'); if (tr) openDrawer(tr.dataset.id); };
+$('#alertBody').onkeydown = e => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) openDrawer(tr.dataset.id); } };
+
+/* ---------- por AS ---------- */
+async function loadAs() {
+  const id = ++reqAs;
+  try {
+    const d = await api('/api/by_as?' + qs({orden: S.asOrden, dir: S.asDir, pagina: S.asPagina, tam: 25, q: S.asQ}));
+    if (id !== reqAs) return;
+    S.asPagina = d.page;
+    $('#asBody').innerHTML = d.items.length ? d.items.map(r => `<tr tabindex="0" data-as="${r.asn}"><td class="mono">AS${r.asn}</td><td class="num">${nf.format(r.alertas)}</td>
+      <td class="num">${nf.format(r.alta)}</td><td class="num">${nf.format(r.media)}</td><td class="num">${nf.format(r.baja)}</td><td class="num">${nf.format(r.info)}</td>
+      <td class="num">${nf.format(r.exacto_si)}</td><td class="num">${nf.format(r.ipv6)}</td><td class="num">${nf.format(r.roas_sugeridas)}</td></tr>`).join('')
+      : '<tr><td colspan="9" class="empty">Ningún AS coincide.</td></tr>';
+    $('#asInfo').textContent = `Página ${d.page} de ${d.pages} · ${nf.format(d.total)} AS`;
+    $('#asPrev').disabled = d.page <= 1; $('#asNext').disabled = d.page >= d.pages;
+    $$('#asHead th[data-sort]').forEach(th => th.setAttribute('aria-sort', th.dataset.sort === S.asOrden ? (S.asDir === 'asc' ? 'ascending' : 'descending') : 'none'));
+  } catch (e) { $('#asBody').innerHTML = `<tr><td colspan="9" class="empty">${esc(e.message)}</td></tr>`; }
+}
+$('#asHead').onclick = e => {
+  const th = e.target.closest('th[data-sort]'); if (!th) return;
+  const k = th.dataset.sort;
+  if (S.asOrden === k) S.asDir = S.asDir === 'desc' ? 'asc' : 'desc'; else { S.asOrden = k; S.asDir = k === 'asn' ? 'asc' : 'desc'; }
+  S.asPagina = 1; loadAs();
+};
+let aTimer; $('#asQ').oninput = e => { clearTimeout(aTimer); aTimer = setTimeout(() => { S.asQ = e.target.value.trim(); S.asPagina = 1; loadAs(); }, 250); };
+$('#asPrev').onclick = () => { S.asPagina--; loadAs(); }; $('#asNext').onclick = () => { S.asPagina++; loadAs(); };
+const goAs = asn => { S.asn = String(asn); syncChip(); switchTab('alerts'); refilter(); };
+$('#asBody').onclick = e => { const tr = e.target.closest('tr[data-as]'); if (tr) goAs(tr.dataset.as); };
+$('#asBody').onkeydown = e => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-as]'); if (tr) goAs(tr.dataset.as); } };
+function switchTab(which) {
+  const a = which === 'alerts';
+  $('#tabAlerts').setAttribute('aria-selected', a); $('#tabAs').setAttribute('aria-selected', !a);
+  $('#paneAlerts').hidden = !a; $('#paneAs').hidden = a;
+}
+$('#tabAlerts').onclick = () => switchTab('alerts'); $('#tabAs').onclick = () => switchTab('as');
+
+/* ---------- detalle ---------- */
+let lastFocus = null;
+function explain(a) {
+  const v = a.vrp, eff = a.effective_max_length, out = [];
+  out.push(`La ROA autoriza al AS${v.asn} a originar ${nf.format(a.authorized_subprefixes)} subprefijos de ${v.prefix}, hasta /${eff}. En los datos observados, el titular anuncia ${nf.format(a.announced_subprefixes)} de ellos.`);
+  if ((a.attackable_blocks ?? 0) > 0) out.push(`Un atacante podría anunciar cualquiera de los ${nf.format(a.attackable_blocks)} bloques /${eff} que el titular no anuncia con esa longitud${a.example_hijack ? ', por ejemplo ' + a.example_hijack : ''}, poniendo AS${v.asn} como origen. La validación de origen (ROV) lo marcaría Valid y, por ser más específico, atraería el tráfico de ese bloque.`);
+  else out.push(`Todos los bloques /${eff} ya los anuncia el titular, así que un anuncio falsificado perdería frente a ellos. La ROA sigue sin ser mínima, por lo que conviene ajustarla.`);
+  if (a.exact_prefix_announced === false) out.push(`El titular no anuncia ${v.prefix} en esta vista de BGP: puede ser espacio sin usar o una vista incompleta.`);
+  return out.map(t => `<p>${esc(t)}</p>`).join('');
+}
+async function openDrawer(id) {
+  lastFocus = document.activeElement;
+  let a; try { a = await api('/api/alert?' + qs({id})); } catch (e) { showError(e.message); return; }
+  const v = a.vrp, roas = a.suggested_roas || [], shown = roas.slice(0, 200);
+  const ex = a.exact_prefix_announced;
+  $('#drawer').innerHTML = `<button type="button" class="close" id="dClose">Cerrar</button>
+    <div>${pill(a.severity)} <span class="muted">· ${esc(SEV_DESC[a.severity] || '')}</span></div>
+    <h2 class="mono">${esc(v.prefix)}</h2><div class="muted">maxLength ${v.maxLength} · AS${v.asn}${v.ta ? ' · ' + esc(v.ta) : ''}</div>
+    <div class="lead">${explain(a)}</div>
+    <dl><dt>Longitud efectiva (con tope)</dt><dd>/${a.effective_max_length}</dd>
+      <dt>Subprefijos autorizados</dt><dd>${nf.format(a.authorized_subprefixes)}</dd>
+      <dt>Anunciados por el titular</dt><dd>${nf.format(a.announced_subprefixes)}</dd>
+      <dt>No anunciados</dt><dd>${nf.format(a.exposed_subprefixes)}</dd>
+      <dt>Bloques /${a.effective_max_length} atacables</dt><dd>${nf.format(a.attackable_blocks ?? 0)}${a.attackable_ratio != null ? ' (' + pct(a.attackable_ratio) + ')' : ''}</dd>
+      <dt>Prefijo exacto anunciado</dt><dd>${ex === true ? 'Sí' : ex === false ? 'No' : 'Sin dato'}</dd>
+      <dt>Identificador</dt><dd class="mono">${esc(a.alert_id)}</dd></dl>
+    <h3>Recomendación: ${roas.length} ROA mínima${roas.length === 1 ? '' : 's'} en lugar de esta</h3>
+    <div class="tablewrap"><table><thead><tr><th>Prefijo</th><th class="num">maxLength</th><th>AS</th></tr></thead><tbody>${shown.map(r =>
+      `<tr><td class="mono">${esc(r.prefix)}</td><td class="num">${r.maxLength}</td><td class="mono">AS${r.asn}</td></tr>`).join('')}</tbody></table></div>
+    ${roas.length > shown.length ? `<p class="hint">Se muestran ${shown.length} de ${roas.length}. El CSV exportado las incluye todas.</p>` : ''}
+    <div class="row" style="margin-top:10px"><button type="button" id="dCopy">Copiar como CSV</button><span id="dMsg" class="muted" role="status"></span></div>
+    <p class="hint">Es un borrador: revísalo antes de publicar. Esta herramienta nunca publica ROA.</p>`;
+  $('#drawer').hidden = false;
+  $('#dClose').onclick = closeDrawer; $('#dClose').focus();
+  $('#dCopy').onclick = async () => {
+    const text = 'prefijo,maxLength,asn\n' + roas.map(r => `${r.prefix},${r.maxLength},${r.asn}`).join('\n');
+    try { await navigator.clipboard.writeText(text); $('#dMsg').textContent = 'Copiado.'; } catch (e) { $('#dMsg').textContent = 'No se pudo copiar. Usa la exportación en CSV.'; }
+  };
+}
+function closeDrawer() { $('#drawer').hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
+
+/* ---------- arranque ---------- */
+(async () => {
+  try {
+    const st = await api('/api/status');
+    if (st.state === 'running') { setBusy(true); poll(); }
+    else if (st.has_results) await showResults(st);
+    else if (st.state === 'error') showError(st.error);
+  } catch (e) { showError(e.message); }
+})();
+</script>
+</body>
+</html>

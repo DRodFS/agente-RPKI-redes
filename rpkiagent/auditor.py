@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 from .models import Network, VRP
 
@@ -92,10 +92,14 @@ def vrp_stats(vrps: List[VRP], caps: Optional[Dict[int, int]] = None) -> dict:
 
 def audit(vrps: List[VRP], index: Dict[int, Set[Network]],
           caps: Optional[Dict[int, int]] = None,
-          high_blocks: int = 256, medium_blocks: int = 16) -> List[Finding]:
+          high_blocks: int = 256, medium_blocks: int = 16,
+          progress: Optional[Callable[[int, int], None]] = None) -> List[Finding]:
     caps = caps or DEFAULT_CAPS
     findings: List[Finding] = []
-    for v in vrps:
+    total = len(vrps)
+    for i, v in enumerate(vrps):
+        if progress is not None and i % 20000 == 0:
+            progress(i, total)
         if v.asn == 0:
             continue  # ROA AS0: "no enrutar"; no hay origen que falsificar
         plen = v.prefix.prefixlen
@@ -130,6 +134,8 @@ def audit(vrps: List[VRP], index: Dict[int, Set[Network]],
             example_hijack=str(example) if example else None,
             suggested_roas=suggested,
         ))
+    if progress is not None:
+        progress(total, total)
     findings.sort(key=lambda f: (-SEVERITY_ORDER[f.severity], -f.attackable_blocks))
     return findings
 

@@ -3,26 +3,16 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
-from collections import Counter
-from datetime import datetime, timezone
 
-from . import __version__
 from .alerts import render_summary, render_text, write_jsonl
-from .auditor import SEVERITY_ORDER, audit, coverage_stats, vrp_stats
-from .loaders import (build_index, load_announcements_bgpdump,
-                      load_announcements_csv, load_vrps)
-
-
-def _file_info(path: str) -> dict:
-    st = os.stat(path)
-    return {"path": path, "bytes": st.st_size,
-            "mtime_utc": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds")}
+from .auditor import SEVERITY_ORDER
+from .service import AuditError, run_audit
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="rpkiagent", description="Audita ROAs de RPKI (regla R1: maxLength).")
+    p = argparse.ArgumentParser(prog="rpkiagent", description="Audita ROAs de RPKI (regla R1: maxLength). "
+                                "Para la interfaz gráfica: python -m rpkiagent.gui")
     p.add_argument("--vrps", required=True, help="JSON de VRPs (Routinator o rpki-client)")
     p.add_argument("--announcements", required=True, help="Anuncios BGP observados")
     p.add_argument("--format", choices=["csv", "bgpdump"], default="csv", help="Formato de los anuncios")
@@ -35,25 +25,17 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    vrps = load_vrps(args.vrps)
-    if not vrps:
-        print("No se cargó ninguna VRP: revisa el archivo --vrps.", file=sys.stderr)
-        return 1
-    loader = load_announcements_csv if args.format == "csv" else load_announcements_bgpdump
-    announcements = loader(args.announcements)
-    index = build_index(announcements)
-    ann_stats = {"anuncios_unicos": len(announcements),
-                 "prefijos_distintos": len({a.prefix for a in announcements}),
-                 "as_origen_distintos": len(index)}
-    print(f"Anuncios: {ann_stats['anuncios_unicos']} pares (prefijo, origen) | "
-          f"{ann_stats['prefijos_distintos']} prefijos | {ann_stats['as_origen_distintos']} AS de origen")
-
     caps = {4: args.cap_v4, 6: args.cap_v6}
-    stats = vrp_stats(vrps, caps)
-    all_findings = audit(vrps, index, caps=caps)
+    try:
+        all_findings, meta = run_audit(args.vrps, args.announcements, args.format, caps)
+    except AuditError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    ann_stats, stats, cov = meta["announcement_stats"], meta["vrp_stats"], meta["coverage"]
     findings = [f for f in all_findings if SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[args.min_severity]]
 
-    cov = coverage_stats(vrps, index, all_findings, caps)
+    print(f"Anuncios: {ann_stats['anuncios_unicos']} pares (prefijo, origen) | "
+          f"{ann_stats['prefijos_distintos']} prefijos | {ann_stats['as_origen_distintos']} AS de origen")
     print(render_summary(all_findings, stats))
     print(f"Vista de BGP: {cov['fraccion_prefijo_exacto_anunciado']:.1%} de las VRPs (sin AS0) tienen su "
           f"prefijo exacto anunciado por su AS")
@@ -66,10 +48,6 @@ def main(argv=None) -> int:
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             write_jsonl(findings, fh)
-        meta = {"tool_version": __version__, "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "inputs": {"vrps": _file_info(args.vrps), "announcements": _file_info(args.announcements)},
-                "caps": caps, "vrp_stats": stats, "announcement_stats": ann_stats, "coverage": cov,
-                "findings_by_severity": dict(Counter(f.severity for f in all_findings))}
         with open(args.out + ".meta.json", "w", encoding="utf-8") as fh:
             json.dump(meta, fh, indent=2, ensure_ascii=False)
         print(f"Alertas escritas en {args.out} (metadatos en {args.out}.meta.json)")
