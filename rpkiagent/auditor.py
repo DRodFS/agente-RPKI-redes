@@ -1,12 +1,15 @@
 """Regla R1: ROA con maxLength explotable (Gilad et al., 2017; RFC 9319).
 
 Una VRP (P, maxLength M, AS A) autoriza a A a originar cualquier subprefijo de P
-con longitud entre len(P)+1 y M. Si A no anuncia alguno de esos subprefijos, un
-atacante puede anunciarlo con A como origen falsificado: ROV lo marca Valid y,
-por prefijo más largo, atrae el tráfico (forged-origin subprefix hijack).
+con longitud entre len(P)+1 y M. Si A no anuncia alguno de esos subprefijos, la ROA
+no es mínima. Un atacante solo captura tráfico con un subprefijo falsificado en las
+direcciones que ningún anuncio de A cubre con un prefijo más específico (prefijo más
+largo gana). El caso más favorable es la longitud efectiva E: los "bloques atacables"
+son los bloques de longitud E dentro de P que A no anuncia.
 
-Solo se cuentan subprefijos hasta `cap` (/24 en IPv4, /48 en IPv6), porque
-prefijos más específicos suelen filtrarse y no se propagan.
+Solo se cuentan longitudes hasta `cap` (/24 en IPv4, /48 en IPv6), porque prefijos más
+específicos suelen filtrarse. Las VRP con AS 0 se omiten: declaran que el prefijo no
+debe enrutarse y no sirven para falsificar un origen.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from typing import Dict, List, Optional, Set
 from .models import Network, VRP
 
 DEFAULT_CAPS = {4: 24, 6: 48}
-SEVERITY_ORDER = {"baja": 0, "media": 1, "alta": 2}
+SEVERITY_ORDER = {"info": 0, "baja": 1, "media": 2, "alta": 3}
 
 
 @dataclass
@@ -31,6 +34,9 @@ class Finding:
     announced_subprefixes: int
     exposed_subprefixes: int
     exposed_ratio: float
+    attackable_blocks: int
+    attackable_ratio: float
+    exact_prefix_announced: bool
     example_hijack: Optional[str]
     suggested_roas: List[dict] = field(default_factory=list)
 
@@ -38,13 +44,16 @@ class Finding:
         return self.__dict__.copy()
 
 
-def classify(ratio: float, high: float = 0.99, medium: float = 0.5) -> str:
-    """Heurística de severidad según la fracción expuesta. Umbrales a calibrar."""
-    if ratio >= high:
+def classify(attackable_blocks: int, high: int = 256, medium: int = 16) -> str:
+    """Severidad según los bloques atacables (heurística; umbrales a calibrar).
+    info = ROA no mínima pero sin captura de tráfico posible."""
+    if attackable_blocks >= high:
         return "alta"
-    if ratio >= medium:
+    if attackable_blocks >= medium:
         return "media"
-    return "baja"
+    if attackable_blocks >= 1:
+        return "baja"
+    return "info"
 
 
 def authorized_count(prefix_len: int, eff_max: int) -> int:
@@ -72,12 +81,23 @@ def alert_id(vrp: VRP) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
 
+def vrp_stats(vrps: List[VRP], caps: Optional[Dict[int, int]] = None) -> dict:
+    """Denominadores para interpretar las alertas."""
+    caps = caps or DEFAULT_CAPS
+    as0 = sum(1 for v in vrps if v.asn == 0)
+    loose = sum(1 for v in vrps if v.asn != 0
+                and min(v.max_length, caps[v.prefix.version]) > v.prefix.prefixlen)
+    return {"vrps_total": len(vrps), "vrps_as0_omitidas": as0, "vrps_maxlength_laxo": loose}
+
+
 def audit(vrps: List[VRP], index: Dict[int, Set[Network]],
           caps: Optional[Dict[int, int]] = None,
-          high: float = 0.99, medium: float = 0.5) -> List[Finding]:
+          high_blocks: int = 256, medium_blocks: int = 16) -> List[Finding]:
     caps = caps or DEFAULT_CAPS
     findings: List[Finding] = []
     for v in vrps:
+        if v.asn == 0:
+            continue  # ROA AS0: "no enrutar"; no hay origen que falsificar
         plen = v.prefix.prefixlen
         eff = min(v.max_length, caps[v.prefix.version])
         if eff <= plen:
@@ -91,19 +111,47 @@ def audit(vrps: List[VRP], index: Dict[int, Set[Network]],
         exposed = authorized - len(announced)
         if exposed <= 0:
             continue  # maxLength usado para compactar: todos los subprefijos se anuncian
+        at_eff = sum(1 for n in announced if n.prefixlen == eff)
+        total_blocks = 1 << (eff - plen)
+        attackable = total_blocks - at_eff
         ratio = exposed / authorized
-        example = first_exposed(v.prefix, eff, announced)
+        example = first_exposed(v.prefix, eff, announced) if attackable > 0 else None
         suggested = [{"prefix": str(v.prefix), "maxLength": plen, "asn": v.asn}]
         suggested += [{"prefix": str(n), "maxLength": n.prefixlen, "asn": v.asn}
                       for n in sorted(announced, key=lambda n: (n.prefixlen, int(n.network_address)))]
         findings.append(Finding(
-            rule="R1", alert_id=alert_id(v), severity=classify(ratio, high, medium),
+            rule="R1", alert_id=alert_id(v), severity=classify(attackable, high_blocks, medium_blocks),
             vrp={"prefix": str(v.prefix), "maxLength": v.max_length, "asn": v.asn, "ta": v.ta},
             effective_max_length=eff, authorized_subprefixes=authorized,
             announced_subprefixes=len(announced), exposed_subprefixes=exposed,
             exposed_ratio=round(ratio, 4),
+            attackable_blocks=attackable, attackable_ratio=round(attackable / total_blocks, 4),
+            exact_prefix_announced=v.prefix in index.get(v.asn, ()),
             example_hijack=str(example) if example else None,
             suggested_roas=suggested,
         ))
-    findings.sort(key=lambda f: (-SEVERITY_ORDER[f.severity], -f.exposed_subprefixes))
+    findings.sort(key=lambda f: (-SEVERITY_ORDER[f.severity], -f.attackable_blocks))
     return findings
+
+
+def coverage_stats(vrps: List[VRP], index: Dict[int, Set[Network]],
+                   findings: List[Finding], caps: Optional[Dict[int, int]] = None) -> dict:
+    """Indicadores de calidad de la vista de BGP y cifras de E1 (excluye VRPs con AS0)."""
+    caps = caps or DEFAULT_CAPS
+    considered = [v for v in vrps if v.asn != 0]
+    exact = sum(1 for v in considered if v.prefix in index.get(v.asn, ()))
+    loose = sum(1 for v in considered
+                if min(v.max_length, caps[v.prefix.version]) > v.prefix.prefixlen)
+    n = len(considered)
+    return {
+        "vrps_total": len(vrps),
+        "vrps_as0_omitidas": len(vrps) - n,
+        "vrps_consideradas": n,
+        "vrps_con_prefijo_exacto_anunciado": exact,
+        "fraccion_prefijo_exacto_anunciado": round(exact / n, 4) if n else 0.0,
+        "vrps_con_maxlength_alcanzable": loose,
+        "vrps_con_alerta": len(findings),
+        "fraccion_alertas_sobre_maxlength": round(len(findings) / loose, 4) if loose else 0.0,
+        "alertas_con_prefijo_exacto_anunciado": sum(1 for f in findings if f.exact_prefix_announced),
+        "severidades": {k: sum(1 for f in findings if f.severity == k) for k in SEVERITY_ORDER},
+    }

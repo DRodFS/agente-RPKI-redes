@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from rpkiagent.auditor import audit, authorized_count
+from rpkiagent.auditor import audit, authorized_count, coverage_stats, vrp_stats
 from rpkiagent.loaders import (build_index, load_announcements_bgpdump,
                                load_announcements_csv, load_vrps)
 from rpkiagent.models import Announcement, VRP
@@ -23,6 +23,23 @@ class AuditorTests(unittest.TestCase):
         self.assertEqual(f[0].exposed_subprefixes, 510)
         self.assertEqual(f[0].severity, "alta")
         self.assertEqual(f[0].example_hijack, "10.0.0.0/24")
+        self.assertEqual(f[0].attackable_blocks, 256)
+
+    def test_exact_prefix_flag(self):
+        v = [VRP(net("10.0.0.0/16"), 24, 64500)]
+        self.assertTrue(run(v, [Announcement(net("10.0.0.0/16"), 64500)])[0].exact_prefix_announced)
+        self.assertFalse(run(v, [])[0].exact_prefix_announced)
+
+    def test_as0_vrps_are_skipped(self):
+        self.assertEqual(run([VRP(net("10.0.0.0/16"), 24, 0)], []), [])
+
+    def test_coverage_stats(self):
+        vrps = [VRP(net("10.0.0.0/16"), 24, 64500), VRP(net("10.9.0.0/16"), 16, 64501), VRP(net("10.8.0.0/16"), 24, 0)]
+        idx = build_index([Announcement(net("10.0.0.0/16"), 64500)])
+        st = coverage_stats(vrps, idx, audit(vrps, idx))
+        self.assertEqual((st["vrps_consideradas"], st["vrps_as0_omitidas"]), (2, 1))
+        self.assertEqual(st["vrps_con_prefijo_exacto_anunciado"], 1)
+        self.assertEqual((st["vrps_con_maxlength_alcanzable"], st["vrps_con_alerta"]), (1, 1))
 
     def test_minimal_roa_has_no_finding(self):
         self.assertEqual(run([VRP(net("10.3.0.0/16"), 16, 64503)], []), [])
@@ -32,13 +49,26 @@ class AuditorTests(unittest.TestCase):
         anns = [Announcement(s, 64501) for s in subs]
         self.assertEqual(run([VRP(net("10.1.0.0/22"), 24, 64501)], anns), [])
 
-    def test_partial_announcement_gives_low_severity(self):
+    def test_covered_exposure_is_informational(self):
+        # todos los /24 anunciados: los /23 no anunciados no captan tráfico
         anns = [Announcement(s, 64502) for s in net("10.2.0.0/22").subnets(new_prefix=24)]
         f = run([VRP(net("10.2.0.0/22"), 24, 64502)], anns)
         self.assertEqual(len(f), 1)
         self.assertEqual((f[0].authorized_subprefixes, f[0].exposed_subprefixes), (6, 2))
-        self.assertEqual(f[0].severity, "baja")
-        self.assertEqual(str(net(f[0].example_hijack).prefixlen), "23")  # los /24 están anunciados
+        self.assertEqual((f[0].attackable_blocks, f[0].severity, f[0].example_hijack), (0, "info", None))
+
+    def test_severity_levels(self):
+        two = [Announcement(s, 1) for s in list(net("10.2.0.0/22").subnets(new_prefix=24))[:2]]
+        self.assertEqual(run([VRP(net("10.2.0.0/22"), 24, 1)], two)[0].severity, "baja")
+        self.assertEqual(run([VRP(net("10.2.0.0/20"), 24, 1)], [])[0].severity, "media")  # 16 bloques
+        self.assertEqual(run([VRP(net("10.2.0.0/16"), 24, 1)], [])[0].severity, "alta")   # 256 bloques
+
+    def test_as0_is_skipped(self):
+        self.assertEqual(run([VRP(net("10.4.0.0/16"), 24, 0)], []), [])
+
+    def test_vrp_stats(self):
+        v = [VRP(net("10.0.0.0/16"), 24, 1), VRP(net("10.1.0.0/16"), 16, 2), VRP(net("10.4.0.0/16"), 24, 0)]
+        self.assertEqual(vrp_stats(v), {"vrps_total": 3, "vrps_as0_omitidas": 1, "vrps_maxlength_laxo": 1})
 
     def test_other_origin_announcements_do_not_count(self):
         anns = [Announcement(s, 99999) for s in net("10.2.0.0/22").subnets(new_prefix=24)]
@@ -80,6 +110,11 @@ class LoaderTests(unittest.TestCase):
         vrps = load_vrps(p)
         self.assertEqual(len(vrps), 1)  # duplicado fusionado, maxLength inválido ignorado
         self.assertEqual((vrps[0].asn, vrps[0].max_length), (1, 16))
+
+    def test_vrps_missing_roas_key_raises(self):
+        p = self._tmp('{"vrps": []}')
+        with self.assertRaises(ValueError):
+            load_vrps(p)
 
     def test_announcements_csv_skips_header(self):
         p = self._tmp("prefix,origin_asn\n10.0.0.0/16,AS64500\n10.0.0.0/16,64500\n")

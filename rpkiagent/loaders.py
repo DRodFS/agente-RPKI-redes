@@ -29,7 +29,12 @@ def parse_asn(value) -> int:
 def load_vrps(path: str) -> List[VRP]:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
-    entries = data.get("roas", []) if isinstance(data, dict) else data
+    if isinstance(data, dict):
+        if "roas" not in data:
+            raise ValueError(f"El JSON no tiene la clave 'roas' (claves encontradas: {sorted(data)})")
+        entries = data["roas"]
+    else:
+        entries = data
     unique: Dict[tuple, VRP] = {}
     skipped = 0
     for e in entries:

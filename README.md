@@ -22,3 +22,13 @@ Entradas reales (requieren red, hágalo fuera del sandbox):
 - La severidad (fracción expuesta ≥ 99 % alta, ≥ 50 % media) es una heurística; los umbrales se calibran en la metodología.
 - No cubre un ROA cuyo prefijo exacto no se anuncia, ni las reglas R2 a R4 del paper.
 - El agente solo lee y propone; nunca publica ROAs.
+
+## Datos reales
+1. VRPs (instantánea actual): `curl -L -o vrps.json https://console.rpki-client.org/rpki.json`
+   (alternativa: `https://rpki-validator.ripe.net/json`). Si llega comprimido, `gunzip`.
+2. Anuncios BGP del mismo día: descargar uno o varios `bview` de RIPE RIS, por ejemplo
+   `https://data.ris.ripe.net/rrc00/AAAA.MM/bview.AAAAMMDD.HHMM.gz` (hay uno cada 8 h; revisa el listado del directorio).
+3. Convertir a CSV (requiere `bgpdump`): `scripts/rib_to_csv.sh bview.*.gz > anuncios.csv`
+4. Auditar: `python -m rpkiagent --vrps vrps.json --announcements anuncios.csv --out alertas.jsonl`
+Nota: un `bview` de rrc00 produjo en 2023 unos 56 millones de líneas con `bgpdump -m` (unos 9 GB de texto);
+el script las reduce a pares únicos (prefijo, origen) sin guardar el texto intermedio.
